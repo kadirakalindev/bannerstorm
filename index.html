@@ -1,0 +1,193 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, height=device-height, initial-scale=1.0, user-scalable=no, shrink-to-fit=yes">
+    <title>Bannerstorm</title>
+    <script src="https://game-cdn.poki.com/scripts/v2/poki-sdk.js"></script>
+    <script>
+      // Unity's engine wraps some calls in WebAssembly stack switching (JSPI), which only WebGPU needs.
+      // This game renders with WebGL 2. Touch events reach the engine outside a switchable stack, so every
+      // touch start/end threw "trying to suspend without WebAssembly.promising" and was cut off half way.
+      // Plain calls instead; this also lets browsers without JSPI (older iOS) run the game.
+      WebAssembly.Suspending = function (f) { return f; };
+      WebAssembly.promising = function (f) {
+        return function () {
+          try { return Promise.resolve(f.apply(this, arguments)); } catch (e) { return Promise.reject(e); }
+        };
+      };
+    </script>
+    <style>
+      html, body { margin: 0; padding: 0; width: 100%; height: 100%; overflow: hidden; background: #10141c; }
+      /* iOS: no page panning, text selection or long-press menu over the game */
+      body { position: fixed; inset: 0; touch-action: none; -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }
+      #unity-canvas { position: fixed; inset: 0; width: 100%; height: 100%; display: block; background: #10141c; outline: none; }
+      /* loading screen: the key art, the name in gold, a forged progress bar and a tip */
+      #loader { position: fixed; inset: 0; z-index: 5; overflow: hidden; background: #1a1c33; color: #f3e6c8; opacity: 1; transition: opacity 0.7s ease;
+                font-family: "Palatino Linotype", Palatino, "Book Antiqua", Georgia, "Noto Serif", serif; }
+      #loader.done { opacity: 0; pointer-events: none; }
+      #art { position: absolute; inset: -3%; background: url(loading.jpg) 50% 62% / cover no-repeat; opacity: 0; transition: opacity 0.6s ease;
+             animation: drift 16s ease-in-out infinite alternate; }
+      #art.in { opacity: 1; }
+      @keyframes drift { from { transform: scale(1.0); } to { transform: scale(1.07) translateY(-0.8%); } }
+      #shade { position: absolute; inset: 0; background: linear-gradient(rgba(14,14,34,.62), rgba(14,14,34,0) 34%, rgba(10,10,24,0) 52%, rgba(10,10,24,.90) 88%); }
+      #head { position: absolute; left: 0; right: 0; top: 4.5vh; text-align: center; }
+      #title { display: inline-block; font-weight: 900; font-size: min(10.5vw, 15.5vh, 118px); line-height: 1.08; letter-spacing: 0.05em; text-transform: uppercase;
+               background: linear-gradient(#fffbe0 8%, #ffd45e 44%, #e08f1a 56%, #ffc648 76%, #a85a10 96%); -webkit-background-clip: text; background-clip: text;
+               -webkit-text-fill-color: transparent; color: #ffd45e;
+               filter: drop-shadow(0 2px 0 #6a3408) drop-shadow(0 4px 0 #3a1a06) drop-shadow(0 8px 14px rgba(0,0,0,.65)); }
+      #foot { position: absolute; left: 50%; bottom: max(5vh, env(safe-area-inset-bottom)); transform: translateX(-50%); width: min(78vw, 720px); text-align: center; }
+      #bar { position: relative; height: clamp(16px, 3.4vh, 26px); padding: 3px; border-radius: 99px; background: linear-gradient(#0c0d18, #23253a);
+             border: 2px solid #c98a2b; box-shadow: 0 0 0 2px #2b1606, 0 6px 22px rgba(0,0,0,.6), inset 0 2px 5px #000; }
+      #fill { position: relative; width: 4%; height: 100%; border-radius: 99px; overflow: hidden; background: linear-gradient(#fff0b0, #ffc23c 45%, #d97f12); box-shadow: 0 0 16px rgba(255,180,60,.75); }
+      #fill::after { content: ""; position: absolute; inset: 0; background: linear-gradient(100deg, transparent 30%, rgba(255,255,255,.65) 50%, transparent 70%); transform: translateX(-100%); animation: shine 1.7s ease-in-out infinite; }
+      @keyframes shine { to { transform: translateX(100%); } }
+      #sun { position: absolute; top: 50%; left: 4%; width: clamp(34px, 7.4vh, 54px); height: clamp(34px, 7.4vh, 54px); margin: 0; transform: translate(-50%, -50%); filter: drop-shadow(0 2px 5px rgba(0,0,0,.7)); }
+      #sun g { transform-origin: 50px 50px; animation: spin 9s linear infinite; }
+      @keyframes spin { to { transform: rotate(360deg); } }
+      #row { display: flex; justify-content: space-between; align-items: baseline; gap: 16px; margin-bottom: 1.6vh; text-shadow: 0 2px 5px #000; }
+      #hint { text-align: left; font-size: clamp(13px, 3vh, 21px); line-height: 1.25; min-height: 1.25em; transition: opacity 0.3s; }
+      #pct { font-weight: 700; font-size: clamp(16px, 3.8vh, 27px); color: #ffd45e; font-variant-numeric: tabular-nums; }
+      @media (orientation: portrait) { #art { background-position: 50% 50%; } #head { top: 11vh; } #title { font-size: 9.8vw; } }
+      @media (prefers-reduced-motion: reduce) { #art, #fill::after, #sun g { animation: none; } }
+      #rotate { display: none; position: fixed; inset: 0; z-index: 10; background: #10141c; color: #f2b23a; font: 900 26px Arial, sans-serif;
+                align-items: center; justify-content: center; text-align: center; padding: 20px; }
+      @media (orientation: portrait) and (pointer: coarse) { #rotate { display: flex; } }
+      #error { color: #ff7a6e; margin-top: 2vh; font-size: 15px; text-shadow: 0 2px 4px #000; }
+    </style>
+  </head>
+  <body>
+    <canvas id="unity-canvas" tabindex="-1"></canvas>
+    <div id="rotate">&#x21bb;&nbsp; Rotate your device</div>
+    <div id="loader">
+      <div id="art"></div><div id="shade"></div>
+      <div id="head"><div id="title">Bannerstorm</div></div>
+      <div id="foot">
+        <div id="row"><div id="hint"></div><div id="pct">0%</div></div>
+        <div id="bar"><div id="fill"></div>
+          <svg id="sun" viewBox="0 0 100 100" aria-hidden="true"><g fill="#ffc53d" stroke="#5a2c07" stroke-width="3" stroke-linejoin="round">
+            <path d="M50 2 58 27 74 12 73 34 95 28 80 45 98 50 80 55 95 72 73 66 74 88 58 73 50 98 42 73 26 88 27 66 5 72 20 55 2 50 20 45 5 28 27 34 26 12 42 27Z"/><circle cx="50" cy="50" r="19" fill="#ffe28a"/></g></svg>
+        </div>
+        <div id="error"></div>
+      </div>
+    </div>
+    <script>
+
+      // ---- Poki behind window.Portal ----
+      var sdk = window.PokiSDK;
+      window.Portal = {
+        name: 'poki', muted: false,
+        init: function () { return sdk ? sdk.init().catch(function () {}) : Promise.resolve(); },
+        loadingFinished: function () { sdk && sdk.gameLoadingFinished(); },
+        gameplayStart: function () { sdk && sdk.gameplayStart(); },
+        gameplayStop: function () { sdk && sdk.gameplayStop(); },
+        happyTime: function () { },
+        ad: function (rewarded, onStart, onDone) {
+          if (!sdk) { onDone(!rewarded); return; }
+          var p = rewarded ? sdk.rewardedBreak(onStart) : sdk.commercialBreak(onStart);
+          p.then(function (ok) { onDone(rewarded ? ok === true : true); })
+           .catch(function () { onDone(!rewarded); });
+        },
+        getItem: function (k) { try { return localStorage.getItem(k); } catch (e) { return null; } },
+        setItem: function (k, v) { try { localStorage.setItem(k, v); } catch (e) { } }
+      };
+
+      // portals: no page scrolling from the game's keys or the wheel
+      window.addEventListener('keydown', function (e) {
+        if (['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', ' '].indexOf(e.key) >= 0) e.preventDefault();
+      });
+      window.addEventListener('wheel', function (e) { e.preventDefault(); }, { passive: false });
+
+
+      // ---- loading screen ----
+      var bar = (function () {
+        var $ = function (id) { return document.getElementById(id); };
+        var tr = /^tr/i.test(navigator.language || '');
+        var tips = tr ? [
+          'Vuruştan hemen önce kalkanını kaldır: düşman sersemler.', 'Atlılar önden mızrakçılara saldırmaz. Sen de saldırma.', 'Bölüğün emrini bekliyor: toplan, saldır, kalkan duvarı kur.',
+          'Dörtnala giden bir at, safları dağıtır.', 'Günün savaşını kaçırma: ilk zafer büyük ödül verir.', 'Okçuların arkada, kalkanların önde dursun.'
+        ] : [
+          'Raise your shield right before the blow lands to stun your foe.', 'Never ride head-on into spears.', 'Your squad waits for orders: rally, charge or form a shield wall.',
+          'A horse at full gallop breaks any line.', 'The battle of the day pays a big reward for your first victory.', 'Keep archers behind and shields in front.'
+        ];
+        var i = Math.floor(Math.random() * tips.length), hint = $('hint');
+        hint.textContent = tips[i];
+        var timer = setInterval(function () {
+          hint.style.opacity = 0;
+          setTimeout(function () { hint.textContent = tips[i = (i + 1) % tips.length]; hint.style.opacity = 1; }, 300);
+        }, 4500);
+        var img = new Image();
+        img.onload = function () { $('art').className = 'in'; };
+        img.src = 'loading.jpg';
+        // the engine reports in jumps: the bar glides after it and never quite stands still
+        var goal = 0.04, shown = 0.04, over = false, last = 0;
+        (function step(t) {
+          var dt = Math.min(0.1, (t - last) / 1000 || 0); last = t;
+          if (!over) goal = Math.min(0.99, goal + dt * 0.004);
+          shown += (goal - shown) * Math.min(1, dt * (over ? 14 : 4));
+          var p = (Math.min(1, shown) * 100).toFixed(1) + '%';
+          $('fill').style.width = p; $('sun').style.left = p; $('pct').textContent = Math.round(shown * 100) + '%';
+          if (!over || shown < 0.999) requestAnimationFrame(step);
+        })(0);
+        return {
+          set: function (p) { goal = Math.max(goal, 0.04 + 0.95 * p); },
+          done: function () {
+            goal = 1; over = true; clearInterval(timer);
+            setTimeout(function () { $('loader').className = 'done'; }, 180);
+            setTimeout(function () { var l = $('loader'); l.parentNode.removeChild(l); }, 1000);
+          }
+        };
+      })();
+
+      var canvas = document.querySelector('#unity-canvas');
+
+      // iOS Safari keeps the old page height and scroll offset for a while after the phone is turned,
+      // which pushes the bottom of the game off the screen: pin the canvas to the visible area
+      function fit() {
+        window.scrollTo(0, 0);
+        canvas.style.width = window.innerWidth + 'px';
+        canvas.style.height = window.innerHeight + 'px';
+      }
+      function refit() { fit(); [100, 300, 700, 1200].forEach(function (ms) { setTimeout(fit, ms); }); }
+      window.addEventListener('resize', refit);
+      window.addEventListener('orientationchange', refit);
+      if (window.visualViewport) window.visualViewport.addEventListener('resize', refit);
+      fit();
+      var mobile = /iPhone|iPad|iPod|Android/i.test(navigator.userAgent) || (navigator.maxTouchPoints > 1 && /Macintosh/.test(navigator.userAgent));
+      var buildUrl = 'Build';
+      var config = {
+        arguments: [],
+        dataUrl: buildUrl + '/ef8ec6a9fb42655fd2ba21238ee64eaf.data.unityweb',
+        frameworkUrl: buildUrl + '/e57aa4e448dcb55eb362e7a448d7e2f1.framework.js.unityweb',
+        codeUrl: buildUrl + '/bb27fd1c81456c917329f205b14c54e9.wasm.unityweb',
+        streamingAssetsUrl: 'StreamingAssets',
+        companyName: "Bannerstorm Studio",
+        productName: "Bannerstorm",
+        productVersion: "1.0",
+        // phones and tablets render at a capped pixel ratio: big fill-rate saving, still sharp
+        devicePixelRatio: mobile ? Math.min(window.devicePixelRatio || 1, 1.5) : Math.min(window.devicePixelRatio || 1, 2),
+        showBanner: function (msg, type) { if (type === 'error') document.querySelector('#error').textContent = msg; }
+      };
+
+      function start() {
+        var script = document.createElement('script');
+        script.src = buildUrl + '/abc98fad26375a7fa98c7ed16e8095b8.loader.js';
+        script.onload = function () {
+          createUnityInstance(canvas, config, function (p) {
+            bar.set(p);
+          }).then(function (instance) {
+            window.unityInstance = instance;
+            bar.done();
+            canvas.focus();
+          }).catch(function (message) {
+            document.querySelector('#error').textContent = message;
+          });
+        };
+        document.body.appendChild(script);
+      }
+
+      // the SDK first, then the game (the game reads saves from the portal at boot)
+      window.Portal.init().then(start, start);
+    </script>
+  </body>
+</html>
