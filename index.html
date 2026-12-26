@@ -74,16 +74,23 @@
     <script>
 
       // ---- Poki behind window.Portal ----
-      var sdk = window.PokiSDK;
+      var sdk = window.PokiSDK, ready = false;
       window.Portal = {
         name: 'poki', muted: false,
-        init: function () { return sdk ? sdk.init().catch(function () {}) : Promise.resolve(); },
+        // an ad blocker can leave init() hanging for ever: the game starts without the SDK after 5 s
+        init: function () {
+          if (!sdk) return Promise.resolve();
+          return Promise.race([
+            sdk.init().then(function () { ready = true; }).catch(function () {}),
+            new Promise(function (r) { setTimeout(r, 5000); })
+          ]);
+        },
         loadingFinished: function () { sdk && sdk.gameLoadingFinished(); },
         gameplayStart: function () { sdk && sdk.gameplayStart(); },
         gameplayStop: function () { sdk && sdk.gameplayStop(); },
         happyTime: function () { },
         ad: function (rewarded, onStart, onDone) {
-          if (!sdk) { onDone(!rewarded); return; }
+          if (!sdk || !ready) { onDone(!rewarded); return; }
           var p = rewarded ? sdk.rewardedBreak(onStart) : sdk.commercialBreak(onStart);
           p.then(function (ok) { onDone(rewarded ? ok === true : true); })
            .catch(function () { onDone(!rewarded); });
